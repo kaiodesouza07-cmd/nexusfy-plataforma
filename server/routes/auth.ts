@@ -40,7 +40,7 @@ authRouter.post('/register', (req, res, next) => {
       .run(data.name, data.email.toLowerCase(), hashPassword(data.password), data.phone)
     const userId = Number(info.lastInsertRowid)
     ensureIntegrations(userId)
-    notify(userId, 'Bem-vindo à Nexusfy', 'Conecte seus fornecedores, escolha produtos validados e monte sua primeira loja.', 'success')
+    notify(userId, 'Bem-vindo à Avantfy', 'Conecte seus fornecedores, escolha produtos validados e monte sua primeira loja.', 'success')
     notify(userId, 'Passo 1: conecte os fornecedores', 'Acesse Integrações para configurar sua tag de afiliado do Mercado Livre e da Shopee.', 'info')
     audit(userId, 'register', 'users', userId)
 

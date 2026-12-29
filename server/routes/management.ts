@@ -276,7 +276,7 @@ managementRouter.get('/sales/export.csv', authRequired, (req, res) => {
     `${r.sold_at},${r.marketplace},${((r.amount_cents as number) / 100).toFixed(2)},${((r.commission_cents as number) / 100).toFixed(2)}`,
   )].join('\n')
   res.setHeader('Content-Type', 'text/csv; charset=utf-8')
-  res.setHeader('Content-Disposition', 'attachment; filename="nexusfy-vendas.csv"')
+  res.setHeader('Content-Disposition', 'attachment; filename="avantfy-vendas.csv"')
   res.send(csv)
 })
 

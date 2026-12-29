@@ -4,7 +4,7 @@ import { Check, Copy, ExternalLink, Globe, Plus, Sparkles, Trash2, X } from 'luc
 import { get, patch, post, del, errorMessage } from '../api'
 import { useToast } from '../context'
 import { EmptyState, PageHeader } from '../components/AppShell'
-import { Spinner } from '../components/Icons'
+import { BrandLogo, Spinner } from '../components/Icons'
 import { formatBRL } from '../../shared/constants'
 
 interface StoreProduct {
@@ -150,7 +150,7 @@ function StoreForm({ store, onClose, onSaved }: { store?: Store; onClose: () => 
           <div><label className="label">Título do banner</label><input className="field" value={form.banner_title} onChange={(e) => setForm({ ...form, banner_title: e.target.value })} placeholder="Achados para sua casa" /></div>
           <div><label className="label">Tema</label>
             <select className="field" value={form.theme} onChange={(e) => setForm({ ...form, theme: e.target.value })}>
-              <option value="brand">Amarelo-lima (padrão)</option><option value="soft">Suave</option><option value="dark">Grafite</option>
+              <option value="brand">Laranja Avantfy (padrão)</option><option value="soft">Suave</option><option value="dark">Grafite</option>
             </select>
           </div>
           <div className="grid gap-3 sm:grid-cols-2">
@@ -314,7 +314,7 @@ export function PublicStorePage() {
             ))}
           </div>
         ) : <p className="text-center text-muted-foreground">Esta loja ainda não possui produtos.</p>}
-        <p className="mt-10 text-center text-xs text-muted-foreground">Loja criada com <Link to="/" className="font-bold text-foreground"><span className="text-brand">≡N</span>exus<span className="text-brand">fy</span></Link></p>
+        <p className="mt-10 text-center text-xs text-muted-foreground">Loja criada com <Link to="/" className="font-bold text-foreground"><BrandLogo className="text-base" /></Link></p>
       </div>
     </div>
   )

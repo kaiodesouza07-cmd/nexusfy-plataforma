@@ -3,7 +3,11 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { SEED_PRODUCTS } from '../shared/constants.ts'
 
-const dataDir = path.resolve(process.cwd(), 'data')
+const dataDir = process.env.DATA_DIR
+  ? path.resolve(process.env.DATA_DIR)
+  : process.env.VERCEL === '1'
+    ? '/tmp/avantfy-data'
+    : path.resolve(process.cwd(), 'data')
 fs.mkdirSync(dataDir, { recursive: true })
 
 const rawDb = new DatabaseSync(path.join(dataDir, 'nexusfy.db'))
@@ -31,7 +35,7 @@ CREATE TABLE IF NOT EXISTS users (
   password_hash TEXT NOT NULL,
   role TEXT NOT NULL DEFAULT 'user' CHECK(role IN ('user','admin')),
   phone TEXT DEFAULT '',
-  avatar_color TEXT DEFAULT 'oklch(91% .19 100)',
+  avatar_color TEXT DEFAULT 'oklch(80% .175 55)',
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );

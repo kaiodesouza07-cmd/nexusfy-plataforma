@@ -6,9 +6,9 @@
 
 @theme {
   --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
-  --color-brand: oklch(91% .19 100);
-  --color-brand-soft: oklch(97% .06 100);
-  --color-brand-ink: oklch(45% .09 80);
+  --color-brand: oklch(80% .175 55);
+  --color-brand-soft: oklch(96% .04 55);
+  --color-brand-ink: oklch(32% .09 40);
   --color-ml: oklch(45% .15 265);
   --color-shopee: oklch(63% .21 35);
   --color-live: oklch(55% .15 150);

@@ -7,10 +7,10 @@ export interface AssetResult {
 }
 
 const PALETTES = [
-  ['oklch(91% .19 100)', 'oklch(20.8% .042 265.755)', 'oklch(45% .09 80)'],
-  ['oklch(87% .14 95)', 'oklch(24% .05 260)', 'oklch(63% .21 35)'],
-  ['oklch(90% .12 120)', 'oklch(18% .04 265)', 'oklch(55% .15 150)'],
-  ['oklch(92% .10 85)', 'oklch(22% .06 270)', 'oklch(45% .15 265)'],
+  ['oklch(80% .175 55)', 'oklch(20.8% .042 265.755)', 'oklch(48% .15 40)'],
+  ['oklch(88% .13 60)', 'oklch(24% .05 260)', 'oklch(63% .21 35)'],
+  ['oklch(84% .14 45)', 'oklch(18% .04 265)', 'oklch(55% .15 150)'],
+  ['oklch(90% .10 65)', 'oklch(22% .06 270)', 'oklch(45% .15 265)'],
 ]
 
 function esc(s: string): string {
@@ -85,7 +85,7 @@ export async function generateAsset(
             },
             {
               role: 'user',
-              content: `Crie um ${kind === 'logo' ? 'logo quadrado 160x160' : 'banner 800x240'} para a loja "${name}". Estilo: ${prompt || 'moderno, minimalista, cores amarelo-lima e grafite'}. Use a marca "≡Nexusfy" apenas se pedido; prefira o nome da loja.`,
+              content: `Crie um ${kind === 'logo' ? 'logo quadrado 160x160' : 'banner 800x240'} para a loja "${name}". Estilo: ${prompt || 'moderno, minimalista, cores laranja e grafite'}. Use a marca "≡Avantfy" apenas se pedido; prefira o nome da loja.`,
             },
           ],
           temperature: 0.7,

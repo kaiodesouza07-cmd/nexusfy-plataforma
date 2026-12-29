@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ArrowUpRight, X } from 'lucide-react'
 import { FAQS, FEATURES, PLANS, STEPS, formatBRL } from '../../shared/constants'
-import { BrandLogo, CheckIcon, StoreIcon } from './Icons'
+import { CheckIcon, StoreIcon } from './Icons'
 import { get } from '../api'
 import { useAuth } from '../context'
 
@@ -40,7 +40,7 @@ export function Landing() {
       <header className="sticky top-3 z-50 px-4">
         <nav className="mx-auto flex max-w-5xl items-center justify-between rounded-full border bg-card/90 px-6 py-2.5 shadow-sm backdrop-blur">
           <Link to="/" className="text-2xl font-extrabold italic tracking-tight">
-            <span className="text-brand">≡N</span>exus<span className="text-brand">fy</span>
+            <span className="text-brand">≡A</span>vant<span className="text-brand">fy</span>
           </Link>
           <div className="hidden gap-6 text-sm font-medium md:flex">
             <a href="#como">Como funciona</a>
@@ -230,7 +230,7 @@ export function Landing() {
         </div>
       </section>
 
-      <footer className="border-t py-8 text-center text-sm text-muted-foreground">© 2026 Nexusfy</footer>
+      <footer className="border-t py-8 text-center text-sm text-muted-foreground">© 2026 Avantfy</footer>
 
       {selected && (
         <div className="fixed inset-0 z-[60] flex items-center justify-center bg-foreground/50 p-4 backdrop-blur-sm" onClick={() => setSelected(null)}>

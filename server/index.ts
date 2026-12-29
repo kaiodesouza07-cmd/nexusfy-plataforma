@@ -41,11 +41,11 @@ if (process.env.ADMIN_EMAIL && process.env.ADMIN_PASSWORD) {
       .run('Administrador', email, hashPassword(process.env.ADMIN_PASSWORD), 'admin')
     notify(Number(info.lastInsertRowid), 'Conta administrativa criada', 'Acesse o painel administrativo em /app/admin.', 'info')
     audit(Number(info.lastInsertRowid), 'bootstrap_admin', 'users', email)
-    console.log(`[nexusfy] Conta administrativa criada: ${email}`)
+    console.log(`[avantfy] Conta administrativa criada: ${email}`)
   }
 }
 
-app.get('/api/health', (_req, res) => res.json({ ok: true, service: 'nexusfy', time: new Date().toISOString() }))
+app.get('/api/health', (_req, res) => res.json({ ok: true, service: 'avantfy', time: new Date().toISOString() }))
 app.get('/api/config', (_req, res) => {
   res.json({
     plans: PLANS.map((p) => ({ slug: p.slug, name: p.name, storesLimit: p.storesLimit, checkoutUrl: p.checkoutUrl })),
@@ -93,10 +93,14 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
   if (err && typeof err === 'object' && 'code' in err && String((err as { code: string }).code).startsWith('SQLITE_CONSTRAINT')) {
     return res.status(409).json({ error: 'Registro duplicado ou referência inválida.' })
   }
-  console.error('[nexusfy:error]', err)
+  console.error('[avantfy:error]', err)
   res.status(500).json({ error: 'Erro interno do servidor. Tente novamente.' })
 })
 
-app.listen(PORT, '127.0.0.1', () => {
-  console.log(`[nexusfy] API em http://127.0.0.1:${PORT}`)
-})
+export default app
+
+if (process.env.VERCEL !== '1') {
+  app.listen(PORT, '127.0.0.1', () => {
+    console.log(`[avantfy] API em http://127.0.0.1:${PORT}`)
+  })
+}

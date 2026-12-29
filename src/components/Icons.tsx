@@ -23,10 +23,10 @@ export function StoreIcon({ className = 'size-4' }: { className?: string }) {
   )
 }
 
-export function BrandLogo({ className = '' }: { className?: string }) {
+export function BrandLogo({ className = 'text-2xl' }: { className?: string }) {
   return (
-    <span className={`text-2xl font-extrabold italic tracking-tight ${className}`}>
-      <span className="text-brand">≡N</span>exus<span className="text-brand">fy</span>
+    <span className={`font-extrabold italic tracking-tight ${className}`}>
+      <span className="text-brand">≡A</span>vant<span className="text-brand">fy</span>
     </span>
   )
 }

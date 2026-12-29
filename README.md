@@ -1,6 +1,6 @@
-# Nexusfy — landing fiel + plataforma completa
+# Avantfy — landing + plataforma completa
 
-Réplica visual da landing pública de referência (`https://nexusfyplanosassinatura.lovable.app/`) acompanhada de uma plataforma funcional com backend, persistência em SQLite, autenticação, lojas públicas e painel administrativo.
+Identidade visual **Avantfy** (laranja) sobre a estrutura da landing pública de referência (`https://nexusfyplanosassinatura.lovable.app/`), acompanhada de uma plataforma funcional com backend, persistência em SQLite, autenticação, lojas públicas e painel administrativo.
 
 Todo o código é próprio. Nenhum código proprietário, marca de terceiros ou ativo protegido foi copiado sem autorização; os arquivos em `public/assets/` são as imagens públicas usadas na página de referência para reproduzir fielmente o preview.
 
@@ -30,7 +30,7 @@ Variáveis de ambiente: copie `.env.example` para `.env` e preencha conforme nec
 
 ## Estrutura
 
-- `src/components/Landing.tsx` — landing pública, com layout, textos, cores, tipografia, marquee, FAQ e links de checkout idênticos aos observados na referência.
+- `src/components/Landing.tsx` — landing pública, preservando layout, textos, tipografia, marquee, FAQ e links de checkout da referência, com a identidade visual Avantfy (marca e paleta laranja).
 - `src/pages/` — telas autenticadas (`Dashboard`, `Products`, `Stores`, `Suppliers`, `Orders`, `Sales`, `Integrations`, `Plans`, `Notifications`, `Messages`, `Profile`, `Admin`) e vitrine pública `/l/:slug`.
 - `server/index.ts`, `server/db.ts`, `server/security.ts`, `server/ai.ts`, `server/routes/` — API Express, esquema SQLite (17 tabelas), scrypt, sessões httpOnly, AES-256-GCM para tokens e rotas de negócio.
 - `shared/constants.ts` — textos da landing, planos/checkouts, catálogo inicial e metadados dos provedores.

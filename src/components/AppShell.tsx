@@ -54,8 +54,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     <div className="min-h-screen bg-background">
       <header className="sticky top-3 z-50 px-4">
         <nav className="mx-auto flex max-w-6xl items-center justify-between rounded-full border bg-card/90 px-4 py-2 shadow-sm backdrop-blur md:px-6">
-          <Link to="/" className="shrink-0 text-xl font-extrabold italic tracking-tight md:text-2xl">
-            <span className="text-brand">≡N</span>exus<span className="text-brand">fy</span>
+          <Link to="/" className="shrink-0">
+            <BrandLogo className="text-xl md:text-2xl" />
           </Link>
           <div className="hidden items-center gap-1 lg:flex">
             {PRIMARY.map(({ to, label, icon: Icon, end }) => (
