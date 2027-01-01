@@ -629,3 +629,84 @@ managementRouter.get('/admin/stores', adminRequired, async (_req, res) => {
   `).all()
   res.json({ stores })
 })
+
+// Usuários com Mercado Livre vinculado (status connected) + lojas (para admin publicar produtos com o link de afiliado da própria loja/usuário)
+managementRouter.get('/admin/ml-linked', adminRequired, async (_req, res) => {
+  const rows = await db.prepare(`
+    SELECT u.id AS user_id, u.name AS user_name, u.email AS user_email,
+           i.status AS ml_status, i.affiliate_tag AS ml_affiliate_tag, i.updated_at AS ml_updated_at
+    FROM integrations i
+    JOIN users u ON u.id = i.user_id
+    WHERE i.provider = 'mercado_livre' AND i.status = 'connected'
+    ORDER BY u.id DESC
+  `).all() as Array<Record<string, unknown>>
+  const users = [] as Array<Record<string, unknown>>
+  for (const r of rows) {
+    const stores = await db.prepare(`
+      SELECT id, name, slug, status, affiliate_tag_ml, affiliate_tag_shopee,
+        (SELECT COUNT(*) FROM store_products sp WHERE sp.store_id = stores.id) AS product_count
+      FROM stores WHERE user_id = ? ORDER BY id DESC
+    `).all(r.user_id)
+    users.push({ ...r, stores })
+  }
+  res.json({ users })
+})
+
+// Produtos globais (catálogo) para o admin gerenciar/publicar
+managementRouter.get('/admin/products', adminRequired, async (_req, res) => {
+  const products = await db.prepare(`
+    SELECT p.*, (SELECT COUNT(*) FROM store_products sp WHERE sp.product_id = p.id) AS store_count
+    FROM products p
+    WHERE p.user_id IS NULL
+    ORDER BY p.id DESC
+  `).all()
+  res.json({ products })
+})
+
+const adminProductSchema = z.object({
+  title: z.string().trim().min(2).max(140),
+  marketplace: z.enum(['ML', 'SHOPEE']),
+  category: z.string().trim().min(2).max(60).default('Outros'),
+  price_cents: z.coerce.number().int().min(0).max(100_000_000),
+  commission_pct: z.coerce.number().min(0).max(100).default(0),
+  image_url: z.string().trim().max(1000).optional().default(''),
+  url: z.string().trim().max(1000).optional().default(''),
+  rating: z.coerce.number().min(0).max(5).optional().default(0),
+  sales_count: z.coerce.number().int().min(0).optional().default(0),
+  description: z.string().trim().max(2000).optional().default(''),
+  validated: z.boolean().optional().default(true),
+})
+
+// Admin cadastra produto global (disponível para usuários; eles publicam na loja com o próprio link de afiliado)
+managementRouter.post('/admin/products', adminRequired, async (req, res, next) => {
+  try {
+    const data = handleZod(adminProductSchema, req.body)
+    const info = await db.prepare(`
+      INSERT INTO products (user_id, marketplace, external_id, title, category, price_cents, commission_pct, image_url, url, rating, sales_count, description, validated)
+      VALUES (NULL, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      data.marketplace, data.title, data.category, data.price_cents, data.commission_pct,
+      data.image_url, data.url, data.rating, data.sales_count, data.description, data.validated ? 1 : 0,
+    )
+    const id = Number(info.lastInsertRowid)
+    await audit(req.user!.id, 'admin_create_product', 'products', id)
+    const product = await db.prepare('SELECT * FROM products WHERE id = ?').get(id)
+    res.status(201).json({ product })
+  } catch (err) { next(err) }
+})
+
+// Admin publica produto no catálogo de uma loja de usuário (o link de afiliado usado é o da loja/usuário ao divulgar)
+managementRouter.post('/admin/stores/:id/products', adminRequired, async (req, res, next) => {
+  try {
+    const storeId = idParam(req.params.id)
+    const { productId } = handleZod(z.object({ productId: z.coerce.number().int().positive() }), req.body)
+    const store = await db.prepare('SELECT id, user_id, name FROM stores WHERE id = ?').get(storeId) as { id: number; user_id: number; name: string } | undefined
+    if (!store) throw new HttpError(404, 'Loja não encontrada.')
+    const product = await db.prepare('SELECT id, title FROM products WHERE id = ?').get(productId) as { id: number; title: string } | undefined
+    if (!product) throw new HttpError(404, 'Produto não encontrado.')
+    await db.prepare('INSERT OR IGNORE INTO store_products (store_id, product_id) VALUES (?, ?)').run(storeId, productId)
+    await audit(req.user!.id, 'admin_add_store_product', 'stores', `${storeId}:${productId}`)
+    await notify(store.user_id, 'Produto adicionado pelo administrador', `"${product.title}" foi adicionado à sua loja "${store.name}". O link de afiliado usado na divulgação é o da sua loja.`, 'success')
+    res.json({ ok: true })
+  } catch (err) { next(err) }
+})

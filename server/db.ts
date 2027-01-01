@@ -40,6 +40,9 @@ function adaptSqlForPg(sql: string): string {
   }
   s = s.replace(/\bINTEGER\s+PRIMARY\s+KEY\s+AUTOINCREMENT\b/gi, 'SERIAL PRIMARY KEY')
   s = s.replace(/\bAUTOINCREMENT\b/gi, '')
+  // Postgres COUNT/SUM can return bigint/numeric as strings; cast for predictable JS numbers.
+  s = s.replace(/\bCOUNT\(\*\)\s+AS\s+([a-zA-Z_][a-zA-Z0-9_]*)\b/g, 'COUNT(*)::int AS $1')
+  s = s.replace(/COALESCE\(SUM\(([^)]+)\),\s*0\)\s+AS\s+([a-zA-Z_][a-zA-Z0-9_]*)\b/g, 'COALESCE(SUM($1),0)::bigint AS $2')
   return s
 }
 
