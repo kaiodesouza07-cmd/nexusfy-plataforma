@@ -5,8 +5,12 @@ import type { Request, Response, NextFunction } from 'express'
 import { db } from './db.ts'
 
 export class HttpError extends Error {
-  constructor(public status: number, message: string, public details?: unknown) {
+  status: number
+  details?: unknown
+  constructor(status: number, message: string, details?: unknown) {
     super(message)
+    this.status = status
+    this.details = details
   }
 }
 
