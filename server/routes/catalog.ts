@@ -100,6 +100,97 @@ catalogRouter.get('/products/:id', async (req, res, next) => {
   } catch (err) { next(err) }
 })
 
+const ML_HOST_RE = /(^|\.)mercadolivre\.com(\.|$)|(^|\.)mercadolibre\.com(\.|$)|(^|\.)mlstatic\.com($|\.)/i
+
+function extractMlId(input: string): string | null {
+  const m = String(input).toUpperCase().match(/ML[A-Z]{1,2}-?\d{6,15}/)
+  if (!m) return null
+  const prefix = m[0].match(/ML[A-Z]{1,2}/)?.[0] || 'MLB'
+  const digits = m[0].replace(/\D/g, '')
+  return digits ? `${prefix}${digits}` : null
+}
+
+catalogRouter.post('/products/import-ml', authRequired, async (req, res, next) => {
+  try {
+    const { url } = handleZod(z.object({ url: z.string().trim().min(8).max(1200) }), req.body)
+    let target = url
+    // If it's a short/redirect ML url, try to resolve it (only mercadolivre domains) to find MLB id.
+    let parsed: URL | null = null
+    try { parsed = new URL(url) } catch {}
+    if (parsed && ML_HOST_RE.test(parsed.hostname)) {
+      // follow redirects manually (limited) only within ML domains
+      let current = url
+      for (let i = 0; i < 3; i++) {
+        const id = extractMlId(current)
+        if (id) { target = id; break }
+        const resp = await fetch(current, { redirect: 'manual', headers: { 'user-agent': 'Mozilla/5.0' } })
+        const loc = resp.headers.get('location')
+        if (resp.status >= 300 && resp.status < 400 && loc) {
+          const nextUrl = new URL(loc, current).toString()
+          const u = new URL(nextUrl)
+          if (!ML_HOST_RE.test(u.hostname)) break
+          current = nextUrl
+          continue
+        }
+        // try to read body for MLB id (small)
+        const text = await resp.text().catch(() => '')
+        const found = extractMlId(current) || extractMlId(text)
+        if (found) { target = found }
+        break
+      }
+    }
+    const mlId = extractMlId(target) || extractMlId(url)
+    if (!mlId) throw new HttpError(400, 'Não foi possível identificar o ID do anúncio do Mercado Livre nesse link. Cole um link de anúncio do ML (contendo MLB...).')
+
+    const itemRes = await fetch(`https://api.mercadolibre.com/items/${encodeURIComponent(mlId)}`, {
+      headers: { 'accept': 'application/json' },
+    })
+    if (!itemRes.ok) {
+      throw new HttpError(400, 'Não foi possível ler o anúncio no Mercado Livre. Confira o link e tente novamente.')
+    }
+    const item = await itemRes.json() as any
+    const title = String(item?.title ?? '').trim()
+    if (!title) throw new HttpError(400, 'Não foi possível ler os dados do anúncio.')
+    const price = Number(item?.price ?? 0)
+    const priceCents = Number.isFinite(price) && price > 0 ? Math.round(price * 100) : 0
+    const pictures = Array.isArray(item?.pictures) ? item.pictures : []
+    const imageUrl = String(pictures[0]?.secure_url || pictures[0]?.url || item?.thumbnail || item?.secure_thumbnail || '').trim()
+    const permalink = String(item?.permalink || url).trim()
+    // category name (best effort)
+    let category = 'Outros'
+    const categoryId = String(item?.category_id || '').trim()
+    if (categoryId) {
+      try {
+        const catRes = await fetch(`https://api.mercadolibre.com/categories/${encodeURIComponent(categoryId)}`)
+        if (catRes.ok) {
+          const cat = await catRes.json() as any
+          const name = String(cat?.name || '').trim()
+          if (name) category = name.slice(0, 60)
+        }
+      } catch { /* ignore */ }
+    }
+    const description = String(item?.plain_text_description || '').trim().slice(0, 1000)
+
+    res.json({
+      product: {
+        title: title.slice(0, 140),
+        marketplace: 'ML',
+        category,
+        price_cents: priceCents,
+        commission_pct: 0,
+        image_url: imageUrl,
+        url: permalink,
+        rating: 0,
+        sales_count: Number(item?.sold_quantity || 0) || 0,
+        description,
+        validated: false,
+      },
+      source: { provider: 'mercado_livre', item_id: mlId },
+      note: 'Dados importados do anúncio público do Mercado Livre. Revise antes de salvar.',
+    })
+  } catch (err) { next(err) }
+})
+
 catalogRouter.post('/products', authRequired, async (req, res, next) => {
   try {
     const data = handleZod(productSchema, req.body)

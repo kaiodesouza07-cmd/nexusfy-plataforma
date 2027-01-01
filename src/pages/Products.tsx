@@ -43,6 +43,30 @@ function ProductForm({ product, onClose, onSaved }: { product?: Product; onClose
   })
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [importUrl, setImportUrl] = useState('')
+  const [importing, setImporting] = useState(false)
+  const [importMsg, setImportMsg] = useState('')
+
+  const importFromMl = async () => {
+    if (!importUrl.trim()) return setError('Cole o link do anúncio do Mercado Livre.')
+    setError(''); setImportMsg(''); setImporting(true)
+    try {
+      const r = await post<{ product: any; note?: string }>('/api/products/import-ml', { url: importUrl.trim() })
+      const p = r.product
+      setForm((f) => ({
+        ...f,
+        title: p.title || f.title,
+        marketplace: p.marketplace || 'ML',
+        category: p.category || f.category,
+        price: p.price_cents ? (p.price_cents / 100).toFixed(2) : f.price,
+        image_url: p.image_url || f.image_url,
+        url: p.url || f.url,
+        sales_count: String(p.sales_count ?? f.sales_count),
+        description: p.description || f.description,
+      }))
+      setImportMsg(r.note || 'Dados importados. Revise e salve.')
+    } catch (err) { setError(errorMessage(err)) } finally { setImporting(false) }
+  }
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -73,6 +97,17 @@ function ProductForm({ product, onClose, onSaved }: { product?: Product; onClose
           <h2 className="text-xl font-extrabold">{product ? 'Editar produto' : 'Cadastrar produto'}</h2>
           <button onClick={onClose} className="rounded-full p-1 hover:bg-muted" aria-label="Fechar"><X /></button>
         </div>
+        {!product && (
+          <div className="mt-4 rounded-2xl border border-brand/20 bg-brand-soft/40 p-4">
+            <label className="label">Importar do Mercado Livre (cole o link do anúncio)</label>
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <input className="field" value={importUrl} onChange={(e) => setImportUrl(e.target.value)} placeholder="https://www.mercadolivre.com.br/..." />
+              <button type="button" className="btn-primary shrink-0" onClick={importFromMl} disabled={importing}>{importing ? <Spinner /> : 'Importar anúncio'}</button>
+            </div>
+            <p className="mt-2 text-xs text-muted-foreground">Puxa título, preço, imagem, categoria e link do anúncio. Você revisa antes de salvar.</p>
+            {importMsg && <p className="mt-2 text-xs font-semibold text-green-700">{importMsg}</p>}
+          </div>
+        )}
         <form onSubmit={submit} className="mt-5 grid gap-4 sm:grid-cols-2">
           <div className="sm:col-span-2">
             <label className="label">Título</label>

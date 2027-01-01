@@ -42,6 +42,9 @@ export function AdminPage() {
   const [pImage, setPImage] = useState('')
   const [pDescription, setPDescription] = useState('')
   const [savingProduct, setSavingProduct] = useState(false)
+  const [importUrl, setImportUrl] = useState('')
+  const [importing, setImporting] = useState(false)
+  const [importMsg, setImportMsg] = useState('')
 
   // publicar produto em loja de usuário
   const [publishProductId, setPublishProductId] = useState<number>(0)
@@ -92,6 +95,23 @@ export function AdminPage() {
     ['Pedidos', overview.orders], ['Vendas', formatBRL(overview.salesCents)],
     ['Assinaturas ativas', overview.subscriptionsActive],
   ]
+
+  const importFromMl = async () => {
+    if (!importUrl.trim()) return show('Cole o link do anúncio do Mercado Livre.', 'error')
+    setImporting(true); setImportMsg('')
+    try {
+      const r = await post<{ product: any; note?: string }>('/api/products/import-ml', { url: importUrl.trim() })
+      const p = r.product
+      setPTitle(p.title || '')
+      setPMarketplace((p.marketplace as 'ML' | 'SHOPEE') || 'ML')
+      setPCategory(p.category || 'Outros')
+      setPPrice(p.price_cents ? (p.price_cents / 100).toFixed(2) : '')
+      setPUrl(p.url || '')
+      setPImage(p.image_url || '')
+      setPDescription(p.description || '')
+      setImportMsg(r.note || 'Dados importados. Revise e salve.')
+    } catch (e) { show(errorMessage(e), 'error') } finally { setImporting(false) }
+  }
 
   const createAdminProduct = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -194,6 +214,17 @@ export function AdminPage() {
               <h2 className="text-lg font-extrabold">Cadastrar produto no catálogo (admin)</h2>
             </div>
             <p className="mt-1 text-sm text-muted-foreground">O produto fica disponível no catálogo. Ao publicar na loja de um usuário, o link de divulgação usa a <b>tag de afiliado da loja/usuário</b> (não a do admin).</p>
+
+            <div className="mt-4 rounded-2xl border border-brand/20 bg-brand-soft/40 p-4">
+              <label className="label">Importar do Mercado Livre (cole o link do anúncio)</label>
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <input className="field" value={importUrl} onChange={e => setImportUrl(e.target.value)} placeholder="https://www.mercadolivre.com.br/..." />
+                <button type="button" className="btn-primary shrink-0" onClick={importFromMl} disabled={importing}>{importing ? 'Importando...' : 'Importar anúncio'}</button>
+              </div>
+              <p className="mt-2 text-xs text-muted-foreground">Puxa título, preço, imagem, categoria e link do anúncio público. Você revisa antes de salvar.</p>
+              {importMsg && <p className="mt-2 text-xs font-semibold text-green-700">{importMsg}</p>}
+            </div>
+
             <form onSubmit={createAdminProduct} className="mt-4 grid gap-3 md:grid-cols-2">
               <div className="md:col-span-2">
                 <label className="label">Título</label>
