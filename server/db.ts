@@ -1,7 +1,5 @@
-import { DatabaseSync } from 'node:sqlite'
 import fs from 'node:fs'
 import path from 'node:path'
-import { neon, neonConfig } from '@neondatabase/serverless'
 import { SEED_PRODUCTS } from '../shared/constants.ts'
 
 /**
@@ -61,8 +59,16 @@ function splitStatements(sql: string): string[] {
 }
 
 function makePostgresDb(url: string): Db {
-  neonConfig.fetchConnectionCache = true
-  const sql = neon(url)
+  let sqlFn: ((q: string, params: any[]) => Promise<any[]>) | null = null
+  const getSql = async () => {
+    if (!sqlFn) {
+      const mod = await import('@neondatabase/serverless')
+      try { (mod.neonConfig as any).fetchConnectionCache = true } catch {}
+      const fn = mod.neon(url)
+      sqlFn = async (q: string, params: any[]) => await (fn as any)(q, params)
+    }
+    return sqlFn
+  }
   const prepare = (raw: string): SqlStmt => {
     const isInsert = /^\s*INSERT\b/i.test(raw)
     const isUpdateOrDelete = /^\s*(UPDATE|DELETE)\b/i.test(raw)
@@ -74,7 +80,7 @@ function makePostgresDb(url: string): Db {
     return {
       async run(...args: any[]): Promise<RunResult> {
         if (!pg.trim()) return { changes: 0, lastInsertRowid: 0 }
-        const rows = await (sql as any)(pg, args)
+        const rows = await (await getSql())(pg, args)
         const row = Array.isArray(rows) ? rows[0] : undefined
         const lastInsertRowid = row && row.id != null ? Number(row.id) : 0
         // For INSERT/UPDATE/DELETE with RETURNING, row count == affected rows.
@@ -84,12 +90,12 @@ function makePostgresDb(url: string): Db {
       },
       async get<T = any>(...args: any[]): Promise<T | undefined> {
         if (!pgRead.trim()) return undefined
-        const rows = await (sql as any)(pgRead, args)
+        const rows = await (await getSql())(pgRead, args)
         return Array.isArray(rows) ? (rows[0] as T) : undefined
       },
       async all<T = any>(...args: any[]): Promise<T[]> {
         if (!pgRead.trim()) return []
-        const rows = await (sql as any)(pgRead, args)
+        const rows = await (await getSql())(pgRead, args)
         return Array.isArray(rows) ? (rows as T[]) : []
       },
     }
@@ -102,33 +108,45 @@ function makePostgresDb(url: string): Db {
       for (const part of splitStatements(raw)) {
         const pg = convertPlaceholders(adaptSqlForPg(part))
         if (!pg.trim()) continue
-        await (sql as any)(pg, [])
+        await (await getSql())(pg, [])
       }
     },
   }
 }
 
 function makeSqliteDb(): Db {
-  const dataDir = process.env.DATA_DIR
-    ? path.resolve(process.env.DATA_DIR)
-    : process.env.VERCEL === '1'
-      ? '/tmp/avantfy-data'
-      : path.resolve(process.cwd(), 'data')
-  fs.mkdirSync(dataDir, { recursive: true })
-  const rawDb = new DatabaseSync(path.join(dataDir, 'nexusfy.db'))
+  let rawDb: any = null
+  const getDb = async () => {
+    if (!rawDb) {
+      const { DatabaseSync } = await import('node:sqlite')
+      const dataDir = process.env.DATA_DIR
+        ? path.resolve(process.env.DATA_DIR)
+        : process.env.VERCEL === '1'
+          ? '/tmp/avantfy-data'
+          : path.resolve(process.cwd(), 'data')
+      fs.mkdirSync(dataDir, { recursive: true })
+      rawDb = new DatabaseSync(path.join(dataDir, 'nexusfy.db'))
+    }
+    return rawDb
+  }
+  // Eagerly init for local dev to fail fast; on Vercel this runs on first query anyway.
   const prepare = (raw: string): SqlStmt => {
-    const stmt = rawDb.prepare(raw) as unknown as { run(...a:any[]): any; get(...a:any[]): any; all(...a:any[]): any[] }
+    let stmt: any = null
+    const getStmt = async () => {
+      if (!stmt) { const db = await getDb(); stmt = db.prepare(raw) }
+      return stmt
+    }
     return {
-      async run(...args: any[]) { return stmt.run(...args) as RunResult },
-      async get<T = any>(...args: any[]) { return stmt.get(...args) as T | undefined },
-      async all<T = any>(...args: any[]) { return stmt.all(...args) as T[] },
+      async run(...args: any[]) { return (await getStmt()).run(...args) as RunResult },
+      async get<T = any>(...args: any[]) { return (await getStmt()).get(...args) as T | undefined },
+      async all<T = any>(...args: any[]) { return (await getStmt()).all(...args) as T[] },
     }
   }
   return {
     driver: 'sqlite',
     persistent: process.env.VERCEL !== '1',
     prepare,
-    async exec(sqlText: string) { rawDb.exec(sqlText) },
+    async exec(sqlText: string) { (await getDb()).exec(sqlText) },
   }
 }
 
@@ -141,8 +159,8 @@ export async function initDb() {
 
   const serial = db.driver === 'postgres' ? 'SERIAL PRIMARY KEY' : 'INTEGER PRIMARY KEY AUTOINCREMENT'
   // Use TEXT for timestamps in both drivers so existing substr()/ISO comparisons work identically.
-  const now = db.driver === 'postgres' ? "TEXT NOT NULL DEFAULT (to_char(NOW() AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'))" : "TEXT NOT NULL DEFAULT (datetime('now'))" 
-  const nowNullable = db.driver === 'postgres' ? "TEXT DEFAULT (to_char(NOW() AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'))" : "TEXT" 
+  const now = db.driver === 'postgres' ? "TEXT NOT NULL DEFAULT (to_char(NOW() AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'))" : "TEXT NOT NULL DEFAULT (datetime('now'))"
+  const nowNullable = db.driver === 'postgres' ? "TEXT DEFAULT (to_char(NOW() AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'))" : "TEXT"
   const nocase = db.driver === 'postgres' ? '' : ' COLLATE NOCASE'
 
   await db.exec(`
@@ -370,6 +388,6 @@ export async function notify(userId: number, title: string, body: string, type: 
   await db.prepare('INSERT INTO notifications (user_id, title, body, type) VALUES (?, ?, ?, ?)').run(userId, title, body, type)
 }
 
-export async function nowIso() {
+export function nowIso() {
   return new Date().toISOString()
 }
