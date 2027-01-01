@@ -12,9 +12,11 @@
     "dev:web": "vite --host 127.0.0.1 --port 5173",
     "build": "tsc -b && vite build",
     "start": "NODE_ENV=production tsx server/index.ts",
-    "typecheck": "tsc -b --noEmit"
+    "typecheck": "tsc -b --noEmit",
+    "test": "node --test --test-timeout=30000 tests/*.test.mjs"
   },
   "dependencies": {
+    "@neondatabase/serverless": "^1.2.2",
     "cookie-parser": "^1.4.7",
     "dotenv": "^16.4.7",
     "express": "^5.1.0",

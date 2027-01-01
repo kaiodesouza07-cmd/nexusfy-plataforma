@@ -3,7 +3,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import cookieParser from 'cookie-parser'
 import fs from 'node:fs'
 import path from 'node:path'
-import { db, audit, notify } from './db.ts'
+import { db, audit, notify, initDb } from './db.ts'
 import { attachUser, hashPassword, HttpError } from './security.ts'
 import { authRouter } from './routes/auth.ts'
 import { catalogRouter, publicRouter } from './routes/catalog.ts'
@@ -20,7 +20,7 @@ app.use(attachUser)
 
 // Limite simples contra força bruta em autenticação
 const attempts = new Map<string, number[]>()
-function authLimiter(req: Request, _res: Response, next: NextFunction) {
+async function authLimiter(req: Request, _res: Response, next: NextFunction) {
   const key = `${req.ip}:${String(req.body?.email ?? '').toLowerCase()}`
   const now = Date.now()
   const list = (attempts.get(key) ?? []).filter((t) => now - t < 15 * 60_000)
@@ -32,20 +32,33 @@ function authLimiter(req: Request, _res: Response, next: NextFunction) {
 app.use('/api/auth/login', authLimiter)
 app.use('/api/auth/register', authLimiter)
 
-// Bootstrap de conta administradora quando credenciais são fornecidas por ambiente
-if (process.env.ADMIN_EMAIL && process.env.ADMIN_PASSWORD) {
-  const email = process.env.ADMIN_EMAIL.trim().toLowerCase()
-  const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(email)
-  if (!existing) {
-    const info = db.prepare('INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, ?)')
-      .run('Administrador', email, hashPassword(process.env.ADMIN_PASSWORD), 'admin')
-    notify(Number(info.lastInsertRowid), 'Conta administrativa criada', 'Acesse o painel administrativo em /app/admin.', 'info')
-    audit(Number(info.lastInsertRowid), 'bootstrap_admin', 'users', email)
-    console.log(`[avantfy] Conta administrativa criada: ${email}`)
-  }
+let bootstrapped: Promise<void> | null = null
+async function bootstrap() {
+  if (bootstrapped) return bootstrapped
+  bootstrapped = (async () => {
+    await initDb()
+    // Bootstrap de conta administradora quando credenciais são fornecidas por ambiente
+    if (process.env.ADMIN_EMAIL && process.env.ADMIN_PASSWORD) {
+      const email = process.env.ADMIN_EMAIL.trim().toLowerCase()
+      const existing = await db.prepare('SELECT id FROM users WHERE email = ?').get(email) as { id: number } | undefined
+      if (!existing) {
+        const info = await db.prepare('INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, ?)')
+          .run('Administrador', email, hashPassword(process.env.ADMIN_PASSWORD), 'admin')
+        await notify(Number(info.lastInsertRowid), 'Conta administrativa criada', 'Acesse o painel administrativo em /app/admin.', 'info')
+        await audit(Number(info.lastInsertRowid), 'bootstrap_admin', 'users', email)
+        console.log(`[avantfy] Conta administrativa criada: ${email}`)
+      }
+    }
+  })()
+  return bootstrapped
 }
 
-app.get('/api/health', (_req, res) => res.json({ ok: true, service: 'avantfy', time: new Date().toISOString() }))
+// Ensure DB is ready before handling API requests (important on Vercel/serverless cold start)
+app.use('/api', async (_req, _res, next) => {
+  try { await bootstrap(); next() } catch (err) { next(err) }
+})
+
+app.get('/api/health', (_req, res) => res.json({ ok: true, service: 'avantfy', time: new Date().toISOString(), db: db.driver, persistent: db.persistent }))
 app.get('/api/config', (_req, res) => {
   res.json({
     plans: PLANS.map((p) => ({ slug: p.slug, name: p.name, storesLimit: p.storesLimit, checkoutUrl: p.checkoutUrl })),
@@ -90,7 +103,8 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
   if (err instanceof HttpError) {
     return res.status(err.status).json({ error: err.message, details: err.details })
   }
-  if (err && typeof err === 'object' && 'code' in err && String((err as { code: string }).code).startsWith('SQLITE_CONSTRAINT')) {
+  const code = err && typeof err === 'object' && 'code' in err ? String((err as { code: string }).code) : ''
+  if (code.startsWith('SQLITE_CONSTRAINT') || code === '23505') {
     return res.status(409).json({ error: 'Registro duplicado ou referência inválida.' })
   }
   console.error('[avantfy:error]', err)
@@ -98,9 +112,17 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
 })
 
 export default app
+export { bootstrap }
 
 if (process.env.VERCEL !== '1') {
-  app.listen(PORT, '127.0.0.1', () => {
-    console.log(`[avantfy] API em http://127.0.0.1:${PORT}`)
-  })
+  bootstrap()
+    .then(() => {
+      app.listen(PORT, '127.0.0.1', () => {
+        console.log(`[avantfy] API em http://127.0.0.1:${PORT} (db: ${db.driver}, persistent: ${db.persistent})`)
+      })
+    })
+    .catch((err) => {
+      console.error(err)
+      process.exit(1)
+    })
 }

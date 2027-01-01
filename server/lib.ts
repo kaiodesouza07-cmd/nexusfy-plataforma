@@ -31,26 +31,26 @@ export function slugify(text: string): string {
     .slice(0, 48)
 }
 
-export function uniqueSlug(base: string, excludeId?: number): string {
+export async function uniqueSlug(base: string, excludeId?: number): Promise<string> {
   const root = slugify(base) || 'loja'
   let candidate = root
   let i = 2
   while (true) {
-    const found = db.prepare('SELECT id FROM stores WHERE slug = ?').get(candidate) as { id: number } | undefined
+    const found = await db.prepare('SELECT id FROM stores WHERE slug = ?').get(candidate) as { id: number } | undefined
     if (!found || found.id === excludeId) return candidate
     candidate = `${root}-${i++}`
   }
 }
 
-export function ensureIntegrations(userId: number, provider?: Provider) {
+export async function ensureIntegrations(userId: number, provider?: Provider) {
   const providers: Provider[] = provider ? [provider] : ['mercado_livre', 'shopee']
   for (const p of providers) {
-    db.prepare('INSERT OR IGNORE INTO integrations (user_id, provider) VALUES (?, ?)').run(userId, p)
+    await db.prepare('INSERT OR IGNORE INTO integrations (user_id, provider) VALUES (?, ?)').run(userId, p)
   }
 }
 
-export function activePlan(userId: number) {
-  const row = db.prepare(`
+export async function activePlan(userId: number) {
+  const row = await db.prepare(`
     SELECT s.*, p.stores_limit, p.name AS plan_name, p.checkout_url
     FROM subscriptions s JOIN plans p ON p.slug = s.plan_slug
     WHERE s.user_id = ? AND s.status = 'active'
@@ -60,9 +60,9 @@ export function activePlan(userId: number) {
   return row ?? { plan_slug: 'mensal', plan_name: 'Mensal', stores_limit: 3, checkout_url: '', status: 'none' }
 }
 
-export function assertStoreLimit(userId: number) {
-  const plan = activePlan(userId)
-  const { c } = db.prepare('SELECT COUNT(*) AS c FROM stores WHERE user_id = ?').get(userId) as { c: number }
+export async function assertStoreLimit(userId: number) {
+  const plan = await activePlan(userId)
+  const { c } = await db.prepare('SELECT COUNT(*) AS c FROM stores WHERE user_id = ?').get(userId) as { c: number }
   if (c >= plan.stores_limit) {
     throw new HttpError(403, `Seu plano ${plan.plan_name} permite até ${plan.stores_limit} lojas. Faça upgrade para criar mais.`)
   }

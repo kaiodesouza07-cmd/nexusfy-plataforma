@@ -77,10 +77,10 @@ declare global {
 export const COOKIE_NAME = 'nexusfy_session'
 const SESSION_DAYS = 14
 
-export function createSession(res: Response, userId: number) {
+export async function createSession(res: Response, userId: number) {
   const token = crypto.randomBytes(32).toString('hex')
   const expires = new Date(Date.now() + SESSION_DAYS * 86400 * 1000)
-  db.prepare('INSERT INTO sessions (user_id, token_hash, expires_at) VALUES (?, ?, ?)').run(
+  await db.prepare('INSERT INTO sessions (user_id, token_hash, expires_at) VALUES (?, ?, ?)').run(
     userId,
     sha256(token),
     expires.toISOString(),
@@ -100,17 +100,17 @@ export function currentTokenHash(req: Request): string {
   return token ? sha256(token) : ''
 }
 
-export function destroySession(req: Request, res: Response) {
+export async function destroySession(req: Request, res: Response) {
   const tokenHash = currentTokenHash(req)
-  if (tokenHash) db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash)
+  if (tokenHash) await db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash)
   res.clearCookie(COOKIE_NAME, { path: '/' })
 }
 
-export function attachUser(req: Request, _res: Response, next: NextFunction) {
+export async function attachUser(req: Request, _res: Response, next: NextFunction) {
   try {
     const token = req.cookies?.[COOKIE_NAME]
     if (token) {
-      const row = db.prepare(`
+      const row = await db.prepare(`
         SELECT u.id, u.name, u.email, u.role, u.phone, u.avatar_color, u.created_at
         FROM sessions s JOIN users u ON u.id = s.user_id
         WHERE s.token_hash = ? AND s.expires_at > ?
@@ -123,12 +123,12 @@ export function attachUser(req: Request, _res: Response, next: NextFunction) {
   }
 }
 
-export function authRequired(req: Request, _res: Response, next: NextFunction) {
+export async function authRequired(req: Request, _res: Response, next: NextFunction) {
   if (!req.user) return next(new HttpError(401, 'Faça login para continuar.'))
   next()
 }
 
-export function adminRequired(req: Request, _res: Response, next: NextFunction) {
+export async function adminRequired(req: Request, _res: Response, next: NextFunction) {
   if (!req.user) return next(new HttpError(401, 'Faça login para continuar.'))
   if (req.user.role !== 'admin') return next(new HttpError(403, 'Acesso restrito ao administrador.'))
   next()

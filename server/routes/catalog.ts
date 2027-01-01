@@ -35,12 +35,12 @@ const productSchema = z.object({
   validated: z.boolean().optional().default(false),
 })
 
-function productWithMeta(row: Record<string, unknown>, userId?: number, storeId?: number) {
+async function productWithMeta(row: Record<string, unknown>, userId?: number, storeId?: number) {
   let saved = false
   if (userId && storeId) {
-    saved = !!db.prepare('SELECT 1 FROM store_products WHERE store_id = ? AND product_id = ?').get(storeId, row.id)
+    saved = !!await db.prepare('SELECT 1 FROM store_products WHERE store_id = ? AND product_id = ?').get(storeId, row.id)
   } else if (userId) {
-    saved = !!db.prepare(`
+    saved = !!await db.prepare(`
       SELECT 1 FROM store_products sp JOIN stores s ON s.id = sp.store_id
       WHERE s.user_id = ? AND sp.product_id = ? LIMIT 1
     `).get(userId, row.id)
@@ -48,7 +48,7 @@ function productWithMeta(row: Record<string, unknown>, userId?: number, storeId?
   return { ...row, validated: !!row.validated, saved }
 }
 
-catalogRouter.get('/products', (req, res, next) => {
+catalogRouter.get('/products', async (req, res, next) => {
   try {
     const q = String(req.query.q ?? '').trim()
     const category = String(req.query.category ?? '').trim()
@@ -73,37 +73,37 @@ catalogRouter.get('/products', (req, res, next) => {
       args.push(req.user?.id ?? -1)
     }
 
-    const rows = db.prepare(`SELECT p.* FROM products p WHERE ${where.join(' AND ')} ORDER BY p.validated DESC, p.id DESC`).all(...args) as Record<string, unknown>[]
-    res.json({ products: rows.map((r) => productWithMeta(r, req.user?.id)) })
+    const rows = await db.prepare(`SELECT p.* FROM products p WHERE ${where.join(' AND ')} ORDER BY p.validated DESC, p.id DESC`).all(...args) as Record<string, unknown>[]
+    res.json({ products: await Promise.all(rows.map((r) => productWithMeta(r, req.user?.id))) })
   } catch (err) { next(err) }
 })
 
-catalogRouter.get('/products/:id', (req, res, next) => {
+catalogRouter.get('/products/:id', async (req, res, next) => {
   try {
     const id = idParam(req.params.id)
-    const row = db.prepare('SELECT * FROM products WHERE id = ?').get(id) as Record<string, unknown> | undefined
+    const row = await db.prepare('SELECT * FROM products WHERE id = ?').get(id) as Record<string, unknown> | undefined
     if (!row) throw new HttpError(404, 'Produto não encontrado.')
     if (row.user_id && row.user_id !== req.user?.id && req.user?.role !== 'admin') {
       throw new HttpError(403, 'Este produto não está disponível.')
     }
     const tags = req.user
-      ? (db.prepare('SELECT provider, affiliate_tag FROM integrations WHERE user_id = ?').all(req.user.id) as Array<{ provider: string; affiliate_tag: string }>)
+      ? (await db.prepare('SELECT provider, affiliate_tag FROM integrations WHERE user_id = ?').all(req.user.id) as Array<{ provider: string; affiliate_tag: string }>)
       : []
     const mlTag = tags.find((t) => t.provider === 'mercado_livre')?.affiliate_tag ?? ''
     const shopeeTag = tags.find((t) => t.provider === 'shopee')?.affiliate_tag ?? ''
     const provider = row.marketplace === 'ML' ? 'mercado_livre' : 'shopee'
     res.json({
-      product: productWithMeta(row, req.user?.id),
+      product: await productWithMeta(row, req.user?.id),
       affiliateUrl: buildAffiliateUrl(provider, String(row.url ?? ''), provider === 'mercado_livre' ? mlTag : shopeeTag),
       hasAffiliateTag: !!(provider === 'mercado_livre' ? mlTag : shopeeTag),
     })
   } catch (err) { next(err) }
 })
 
-catalogRouter.post('/products', authRequired, (req, res, next) => {
+catalogRouter.post('/products', authRequired, async (req, res, next) => {
   try {
     const data = handleZod(productSchema, req.body)
-    const info = db.prepare(`
+    const info = await db.prepare(`
       INSERT INTO products (user_id, marketplace, external_id, title, category, price_cents, commission_pct, image_url, url, rating, sales_count, description, validated)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
@@ -112,23 +112,23 @@ catalogRouter.post('/products', authRequired, (req, res, next) => {
       data.description, data.validated ? 1 : 0,
     )
     const id = Number(info.lastInsertRowid)
-    audit(req.user!.id, 'create_product', 'products', id)
-    const row = db.prepare('SELECT * FROM products WHERE id = ?').get(id) as Record<string, unknown>
-    res.status(201).json({ product: productWithMeta(row, req.user!.id) })
+    await audit(req.user!.id, 'create_product', 'products', id)
+    const row = await db.prepare('SELECT * FROM products WHERE id = ?').get(id) as Record<string, unknown>
+    res.status(201).json({ product: await productWithMeta(row, req.user!.id) })
   } catch (err) { next(err) }
 })
 
-catalogRouter.patch('/products/:id', authRequired, (req, res, next) => {
+catalogRouter.patch('/products/:id', authRequired, async (req, res, next) => {
   try {
     const id = idParam(req.params.id)
-    const row = db.prepare('SELECT * FROM products WHERE id = ?').get(id) as Record<string, unknown> | undefined
+    const row = await db.prepare('SELECT * FROM products WHERE id = ?').get(id) as Record<string, unknown> | undefined
     if (!row) throw new HttpError(404, 'Produto não encontrado.')
     if (row.user_id !== req.user!.id && req.user!.role !== 'admin') {
       throw new HttpError(403, 'Você só pode editar produtos cadastrados por você.')
     }
     const data = handleZod(productSchema.partial(), req.body)
     const merged = { ...row, ...data }
-    db.prepare(`
+    await db.prepare(`
       UPDATE products SET marketplace=?, title=?, category=?, price_cents=?, commission_pct=?,
         image_url=?, url=?, rating=?, sales_count=?, description=?, validated=?, updated_at=datetime('now')
       WHERE id = ?
@@ -137,21 +137,21 @@ catalogRouter.patch('/products/:id', authRequired, (req, res, next) => {
       merged.image_url, merged.url, merged.rating, merged.sales_count, merged.description,
       merged.validated ? 1 : 0, id,
     )
-    audit(req.user!.id, 'update_product', 'products', id)
-    res.json({ product: productWithMeta(db.prepare('SELECT * FROM products WHERE id = ?').get(id) as Record<string, unknown>, req.user!.id) })
+    await audit(req.user!.id, 'update_product', 'products', id)
+    res.json({ product: await productWithMeta(await db.prepare('SELECT * FROM products WHERE id = ?').get(id) as Record<string, unknown>, req.user!.id) })
   } catch (err) { next(err) }
 })
 
-catalogRouter.delete('/products/:id', authRequired, (req, res, next) => {
+catalogRouter.delete('/products/:id', authRequired, async (req, res, next) => {
   try {
     const id = idParam(req.params.id)
-    const row = db.prepare('SELECT user_id FROM products WHERE id = ?').get(id) as { user_id: number | null } | undefined
+    const row = await db.prepare('SELECT user_id FROM products WHERE id = ?').get(id) as { user_id: number | null } | undefined
     if (!row) throw new HttpError(404, 'Produto não encontrado.')
     if (row.user_id !== req.user!.id && req.user!.role !== 'admin') {
       throw new HttpError(403, 'Você só pode excluir produtos cadastrados por você.')
     }
-    db.prepare('DELETE FROM products WHERE id = ?').run(id)
-    audit(req.user!.id, 'delete_product', 'products', id)
+    await db.prepare('DELETE FROM products WHERE id = ?').run(id)
+    await audit(req.user!.id, 'delete_product', 'products', id)
     res.json({ ok: true })
   } catch (err) { next(err) }
 })
@@ -164,19 +164,19 @@ const storeSchema = z.object({
   affiliate_tag_shopee: z.string().trim().max(300).optional().default(''),
 })
 
-function loadStore(id: number, userId: number, isAdmin: boolean): Record<string, unknown> & { products: Record<string, unknown>[] } {
-  const row = db.prepare('SELECT * FROM stores WHERE id = ?').get(id) as Record<string, unknown> | undefined
+async function loadStore(id: number, userId: number, isAdmin: boolean): Promise<Record<string, unknown> & { products: Record<string, unknown>[] }> {
+  const row = await db.prepare('SELECT * FROM stores WHERE id = ?').get(id) as Record<string, unknown> | undefined
   if (!row) throw new HttpError(404, 'Loja não encontrada.')
   if (row.user_id !== userId && !isAdmin) throw new HttpError(403, 'Esta loja não pertence à sua conta.')
-  const products = db.prepare(`
+  const products = await db.prepare(`
     SELECT p.* FROM store_products sp JOIN products p ON p.id = sp.product_id
     WHERE sp.store_id = ? ORDER BY sp.created_at DESC
   `).all(id) as Record<string, unknown>[]
   return { ...row, products: products.map((p) => ({ ...p, validated: !!p.validated, saved: true })) }
 }
 
-catalogRouter.get('/stores', authRequired, (req, res) => {
-  const rows = db.prepare(`
+catalogRouter.get('/stores', authRequired, async (req, res) => {
+  const rows = await db.prepare(`
     SELECT s.*, (SELECT COUNT(*) FROM store_products sp WHERE sp.store_id = s.id) AS product_count,
       (SELECT COUNT(*) FROM click_events c WHERE c.store_id = s.id) AS click_count
     FROM stores s WHERE s.user_id = ? ORDER BY s.id DESC
@@ -184,12 +184,12 @@ catalogRouter.get('/stores', authRequired, (req, res) => {
   res.json({ stores: rows })
 })
 
-catalogRouter.post('/stores', authRequired, (req, res, next) => {
+catalogRouter.post('/stores', authRequired, async (req, res, next) => {
   try {
-    assertStoreLimit(req.user!.id)
+    await assertStoreLimit(req.user!.id)
     const data = handleZod(storeSchema, req.body)
-    const slug = uniqueSlug(data.name)
-    const info = db.prepare(`
+    const slug = await uniqueSlug(data.name)
+    const info = await db.prepare(`
       INSERT INTO stores (user_id, name, slug, banner_title, theme, logo_svg, banner_svg, affiliate_tag_ml, affiliate_tag_shopee)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
@@ -199,25 +199,25 @@ catalogRouter.post('/stores', authRequired, (req, res, next) => {
       data.affiliate_tag_ml, data.affiliate_tag_shopee,
     )
     const id = Number(info.lastInsertRowid)
-    audit(req.user!.id, 'create_store', 'stores', id)
-    notify(req.user!.id, 'Loja criada', `"${data.name}" foi criada. Adicione produtos e coloque no ar.`, 'success')
-    res.status(201).json({ store: loadStore(id, req.user!.id, false) })
+    await audit(req.user!.id, 'create_store', 'stores', id)
+    await notify(req.user!.id, 'Loja criada', `"${data.name}" foi criada. Adicione produtos e coloque no ar.`, 'success')
+    res.status(201).json({ store: await loadStore(id, req.user!.id, false) })
   } catch (err) { next(err) }
 })
 
-catalogRouter.get('/stores/:id', authRequired, (req, res, next) => {
+catalogRouter.get('/stores/:id', authRequired, async (req, res, next) => {
   try {
-    res.json({ store: loadStore(idParam(req.params.id), req.user!.id, req.user!.role === 'admin') })
+    res.json({ store: await loadStore(idParam(req.params.id), req.user!.id, req.user!.role === 'admin') })
   } catch (err) { next(err) }
 })
 
-catalogRouter.patch('/stores/:id', authRequired, (req, res, next) => {
+catalogRouter.patch('/stores/:id', authRequired, async (req, res, next) => {
   try {
     const id = idParam(req.params.id)
-    loadStore(id, req.user!.id, req.user!.role === 'admin')
+    await loadStore(id, req.user!.id, req.user!.role === 'admin')
     const data = handleZod(storeSchema.partial(), req.body)
-    const current = db.prepare('SELECT * FROM stores WHERE id = ?').get(id) as Record<string, unknown>
-    db.prepare(`
+    const current = await db.prepare('SELECT * FROM stores WHERE id = ?').get(id) as Record<string, unknown>
+    await db.prepare(`
       UPDATE stores SET name=?, banner_title=?, theme=?, affiliate_tag_ml=?, affiliate_tag_shopee=?, updated_at=datetime('now')
       WHERE id = ?
     `).run(
@@ -228,100 +228,100 @@ catalogRouter.patch('/stores/:id', authRequired, (req, res, next) => {
       data.affiliate_tag_shopee ?? current.affiliate_tag_shopee,
       id,
     )
-    audit(req.user!.id, 'update_store', 'stores', id)
-    res.json({ store: loadStore(id, req.user!.id, req.user!.role === 'admin') })
+    await audit(req.user!.id, 'update_store', 'stores', id)
+    res.json({ store: await loadStore(id, req.user!.id, req.user!.role === 'admin') })
   } catch (err) { next(err) }
 })
 
-catalogRouter.delete('/stores/:id', authRequired, (req, res, next) => {
+catalogRouter.delete('/stores/:id', authRequired, async (req, res, next) => {
   try {
     const id = idParam(req.params.id)
-    loadStore(id, req.user!.id, req.user!.role === 'admin')
-    db.prepare('DELETE FROM stores WHERE id = ?').run(id)
-    audit(req.user!.id, 'delete_store', 'stores', id)
+    await loadStore(id, req.user!.id, req.user!.role === 'admin')
+    await db.prepare('DELETE FROM stores WHERE id = ?').run(id)
+    await audit(req.user!.id, 'delete_store', 'stores', id)
     res.json({ ok: true })
   } catch (err) { next(err) }
 })
 
-catalogRouter.post('/stores/:id/publish', authRequired, (req, res, next) => {
+catalogRouter.post('/stores/:id/publish', authRequired, async (req, res, next) => {
   try {
     const id = idParam(req.params.id)
-    const store = loadStore(id, req.user!.id, req.user!.role === 'admin')
+    const store = await loadStore(id, req.user!.id, req.user!.role === 'admin')
     const status = handleZod(z.object({ status: z.enum(['draft', 'live']) }), req.body).status
     if (status === 'live') {
       if (!store.products.length) throw new HttpError(400, 'Adicione pelo menos um produto antes de colocar a loja no ar.')
       if (!store.banner_title) throw new HttpError(400, 'Defina um título para o banner da loja.')
     }
-    db.prepare('UPDATE stores SET status = ?, updated_at = datetime(\'now\') WHERE id = ?').run(status, id)
-    audit(req.user!.id, status === 'live' ? 'publish_store' : 'unpublish_store', 'stores', id)
-    if (status === 'live') notify(req.user!.id, 'Loja no ar', `"${store.name}" está pronta para divulgar: /l/${store.slug}`, 'success')
-    res.json({ store: loadStore(id, req.user!.id, req.user!.role === 'admin') })
+    await db.prepare('UPDATE stores SET status = ?, updated_at = datetime(\'now\') WHERE id = ?').run(status, id)
+    await audit(req.user!.id, status === 'live' ? 'publish_store' : 'unpublish_store', 'stores', id)
+    if (status === 'live') await notify(req.user!.id, 'Loja no ar', `"${store.name}" está pronta para divulgar: /l/${store.slug}`, 'success')
+    res.json({ store: await loadStore(id, req.user!.id, req.user!.role === 'admin') })
   } catch (err) { next(err) }
 })
 
-catalogRouter.post('/stores/:id/products', authRequired, (req, res, next) => {
+catalogRouter.post('/stores/:id/products', authRequired, async (req, res, next) => {
   try {
     const id = idParam(req.params.id)
-    loadStore(id, req.user!.id, req.user!.role === 'admin')
+    await loadStore(id, req.user!.id, req.user!.role === 'admin')
     const { productId } = handleZod(z.object({ productId: z.coerce.number().int().positive() }), req.body)
-    const product = db.prepare('SELECT id FROM products WHERE id = ?').get(productId)
+    const product = await db.prepare('SELECT id FROM products WHERE id = ?').get(productId)
     if (!product) throw new HttpError(404, 'Produto não encontrado.')
-    db.prepare('INSERT OR IGNORE INTO store_products (store_id, product_id) VALUES (?, ?)').run(id, productId)
-    audit(req.user!.id, 'add_store_product', 'stores', id)
-    res.json({ store: loadStore(id, req.user!.id, req.user!.role === 'admin') })
+    await db.prepare('INSERT OR IGNORE INTO store_products (store_id, product_id) VALUES (?, ?)').run(id, productId)
+    await audit(req.user!.id, 'add_store_product', 'stores', id)
+    res.json({ store: await loadStore(id, req.user!.id, req.user!.role === 'admin') })
   } catch (err) { next(err) }
 })
 
-catalogRouter.delete('/stores/:id/products/:productId', authRequired, (req, res, next) => {
+catalogRouter.delete('/stores/:id/products/:productId', authRequired, async (req, res, next) => {
   try {
     const id = idParam(req.params.id)
-    loadStore(id, req.user!.id, req.user!.role === 'admin')
-    db.prepare('DELETE FROM store_products WHERE store_id = ? AND product_id = ?').run(id, idParam(req.params.productId))
-    audit(req.user!.id, 'remove_store_product', 'stores', id)
-    res.json({ store: loadStore(id, req.user!.id, req.user!.role === 'admin') })
+    await loadStore(id, req.user!.id, req.user!.role === 'admin')
+    await db.prepare('DELETE FROM store_products WHERE store_id = ? AND product_id = ?').run(id, idParam(req.params.productId))
+    await audit(req.user!.id, 'remove_store_product', 'stores', id)
+    res.json({ store: await loadStore(id, req.user!.id, req.user!.role === 'admin') })
   } catch (err) { next(err) }
 })
 
 catalogRouter.post('/stores/:id/ai', authRequired, async (req, res, next) => {
   try {
     const id = idParam(req.params.id)
-    const store = loadStore(id, req.user!.id, req.user!.role === 'admin')
+    const store = await loadStore(id, req.user!.id, req.user!.role === 'admin')
     const data = handleZod(z.object({
       kind: z.enum(['logo', 'banner']),
       prompt: z.string().trim().max(300).optional().default(''),
     }), req.body)
     const result = await generateAsset(data.kind, String(store.name), data.prompt)
     const column = data.kind === 'logo' ? 'logo_svg' : 'banner_svg'
-    db.prepare(`UPDATE stores SET ${column} = ?, updated_at = datetime('now') WHERE id = ?`).run(result.svg, id)
-    db.prepare('INSERT INTO ai_generations (user_id, store_id, kind, prompt, svg) VALUES (?, ?, ?, ?, ?)')
+    await db.prepare(`UPDATE stores SET ${column} = ?, updated_at = datetime('now') WHERE id = ?`).run(result.svg, id)
+    await db.prepare('INSERT INTO ai_generations (user_id, store_id, kind, prompt, svg) VALUES (?, ?, ?, ?, ?)')
       .run(req.user!.id, id, data.kind, data.prompt, result.svg)
-    audit(req.user!.id, `generate_${data.kind}`, 'stores', id)
+    await audit(req.user!.id, `generate_${data.kind}`, 'stores', id)
     res.json({ svg: result.svg, engine: result.engine, note: result.note })
   } catch (err) { next(err) }
 })
 
-catalogRouter.get('/ai/status', (_req, res) => {
+catalogRouter.get('/ai/status', async (_req, res) => {
   res.json({ configured: !!(process.env.AI_API_URL && process.env.AI_API_KEY), localEngine: true })
 })
 
 // ---- Vitrine pública (link próprio da loja) ----
 export const publicRouter = Router()
 
-function getTagsForStore(store: Record<string, unknown>) {
+async function getTagsForStore(store: Record<string, unknown>) {
   const ml = String(store.affiliate_tag_ml || '')
   const shopee = String(store.affiliate_tag_shopee || '')
   return { ml, shopee }
 }
 
-publicRouter.get('/stores/:slug', (req, res, next) => {
+publicRouter.get('/stores/:slug', async (req, res, next) => {
   try {
-    const store = db.prepare("SELECT * FROM stores WHERE slug = ? AND status = 'live'").get(strParam(req.params.slug)) as Record<string, unknown> | undefined
+    const store = await db.prepare("SELECT * FROM stores WHERE slug = ? AND status = 'live'").get(strParam(req.params.slug)) as Record<string, unknown> | undefined
     if (!store) throw new HttpError(404, 'Loja não encontrada ou fora do ar.')
-    const products = db.prepare(`
+    const products = await db.prepare(`
       SELECT p.* FROM store_products sp JOIN products p ON p.id = sp.product_id
       WHERE sp.store_id = ? ORDER BY sp.created_at DESC
     `).all(store.id) as Record<string, unknown>[]
-    const tags = getTagsForStore(store)
+    const tags = await getTagsForStore(store)
     res.json({
       store: {
         id: store.id, name: store.name, slug: store.slug, banner_title: store.banner_title,
@@ -340,19 +340,19 @@ publicRouter.get('/stores/:slug', (req, res, next) => {
   } catch (err) { next(err) }
 })
 
-publicRouter.post('/stores/:slug/click', (req, res, next) => {
+publicRouter.post('/stores/:slug/click', async (req, res, next) => {
   try {
-    const store = db.prepare("SELECT * FROM stores WHERE slug = ? AND status = 'live'").get(strParam(req.params.slug)) as Record<string, unknown> | undefined
+    const store = await db.prepare("SELECT * FROM stores WHERE slug = ? AND status = 'live'").get(strParam(req.params.slug)) as Record<string, unknown> | undefined
     if (!store) throw new HttpError(404, 'Loja não encontrada ou fora do ar.')
     const { productId } = handleZod(z.object({ productId: z.coerce.number().int().positive() }), req.body)
-    const product = db.prepare(`
+    const product = await db.prepare(`
       SELECT p.* FROM store_products sp JOIN products p ON p.id = sp.product_id
       WHERE sp.store_id = ? AND p.id = ?
     `).get(store.id, productId) as Record<string, unknown> | undefined
     if (!product) throw new HttpError(404, 'Produto não encontrado nesta loja.')
-    db.prepare('INSERT INTO click_events (user_id, store_id, product_id, marketplace) VALUES (?, ?, ?, ?)')
+    await db.prepare('INSERT INTO click_events (user_id, store_id, product_id, marketplace) VALUES (?, ?, ?, ?)')
       .run(store.user_id, store.id, product.id, product.marketplace)
-    const tags = getTagsForStore(store)
+    const tags = await getTagsForStore(store)
     const provider = product.marketplace === 'ML' ? 'mercado_livre' : 'shopee'
     const url = buildAffiliateUrl(provider, String(product.url ?? ''), provider === 'mercado_livre' ? tags.ml : tags.shopee)
     res.json({ url, hasTag: !!(provider === 'mercado_livre' ? tags.ml : tags.shopee) })

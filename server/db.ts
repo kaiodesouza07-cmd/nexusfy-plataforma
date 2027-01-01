@@ -1,55 +1,170 @@
 import { DatabaseSync } from 'node:sqlite'
 import fs from 'node:fs'
 import path from 'node:path'
+import { neon, neonConfig } from '@neondatabase/serverless'
 import { SEED_PRODUCTS } from '../shared/constants.ts'
 
-const dataDir = process.env.DATA_DIR
-  ? path.resolve(process.env.DATA_DIR)
-  : process.env.VERCEL === '1'
-    ? '/tmp/avantfy-data'
-    : path.resolve(process.cwd(), 'data')
-fs.mkdirSync(dataDir, { recursive: true })
-
-const rawDb = new DatabaseSync(path.join(dataDir, 'nexusfy.db'))
-
+/**
+ * Banco persistente (Opção B aprovada: Postgres gerenciado/Neon na Vercel).
+ * - DATABASE_URL / POSTGRES_URL / POSTGRES_PRISMA_URL / POSTGRES_URL_NON_POOLING => Postgres (Neon), persistente.
+ * - Caso contrário => SQLite local (dev) em data/nexusfy.db (ou /tmp na Vercel - EFÊMERO, só fallback).
+ */
+export interface RunResult { changes: number; lastInsertRowid: number | bigint }
 export interface SqlStmt {
-  run(...args: any[]): { changes: number; lastInsertRowid: number | bigint }
-  get(...args: any[]): any
-  all(...args: any[]): any[]
+  run(...args: any[]): Promise<RunResult>
+  get<T = any>(...args: any[]): Promise<T | undefined>
+  all<T = any>(...args: any[]): Promise<T[]>
 }
-export interface SqliteDb {
-  exec(sql: string): void
+export interface Db {
+  exec(sql: string): Promise<void>
   prepare(sql: string): SqlStmt
+  readonly persistent: boolean
+  readonly driver: 'postgres' | 'sqlite'
 }
-export const db: SqliteDb = {
-  exec: (sql) => rawDb.exec(sql),
-  prepare: (sql) => rawDb.prepare(sql) as unknown as SqlStmt,
-}
-db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;')
 
-db.exec(`
+const PG_URL = process.env.DATABASE_URL || process.env.POSTGRES_URL || process.env.POSTGRES_PRISMA_URL || process.env.POSTGRES_URL_NON_POOLING || ''
+
+function convertPlaceholders(sql: string): string {
+  let i = 0
+  return sql.replace(/\?/g, () => `$${++i}`)
+}
+
+function adaptSqlForPg(sql: string): string {
+  let s = sql
+  if (/^\s*PRAGMA\b/i.test(s)) return ''
+  s = s.replace(/datetime\(\s*'now'\s*\)/gi, "to_char(NOW() AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')")
+  s = s.replace(/\s+COLLATE\s+NOCASE/gi, '')
+  if (/\bINSERT\s+OR\s+IGNORE\b/i.test(s) && !/ON CONFLICT/i.test(s)) {
+    s = s.replace(/\bINSERT\s+OR\s+IGNORE\b/i, 'INSERT')
+    if (!/ON\s+CONFLICT\s+DO\s+NOTHING/i.test(s)) s = s.trimEnd().replace(/;$/, '') + ' ON CONFLICT DO NOTHING'
+  }
+  s = s.replace(/\bINTEGER\s+PRIMARY\s+KEY\s+AUTOINCREMENT\b/gi, 'SERIAL PRIMARY KEY')
+  s = s.replace(/\bAUTOINCREMENT\b/gi, '')
+  return s
+}
+
+function splitStatements(sql: string): string[] {
+  const out: string[] = []
+  let cur = ''
+  let inSingle = false
+  for (let i = 0; i < sql.length; i++) {
+    const ch = sql[i]
+    if (ch === "'") { inSingle = !inSingle; cur += ch; continue }
+    if (ch === ';' && !inSingle) { const t = cur.trim(); if (t) out.push(t); cur = ''; continue }
+    cur += ch
+  }
+  const t = cur.trim(); if (t) out.push(t)
+  return out
+}
+
+function makePostgresDb(url: string): Db {
+  neonConfig.fetchConnectionCache = true
+  const sql = neon(url)
+  const prepare = (raw: string): SqlStmt => {
+    const isInsert = /^\s*INSERT\b/i.test(raw)
+    const isUpdateOrDelete = /^\s*(UPDATE|DELETE)\b/i.test(raw)
+    const hasReturning = /\bRETURNING\b/i.test(raw)
+    const base = adaptSqlForPg(raw)
+    const needsReturning = (isInsert || isUpdateOrDelete) && !hasReturning
+    const pg = convertPlaceholders(needsReturning ? base + ' RETURNING id' : base)
+    const pgRead = convertPlaceholders(base)
+    return {
+      async run(...args: any[]): Promise<RunResult> {
+        if (!pg.trim()) return { changes: 0, lastInsertRowid: 0 }
+        const rows = await (sql as any)(pg, args)
+        const row = Array.isArray(rows) ? rows[0] : undefined
+        const lastInsertRowid = row && row.id != null ? Number(row.id) : 0
+        // For INSERT/UPDATE/DELETE with RETURNING, row count == affected rows.
+        // For statements without RETURNING (e.g. ON CONFLICT DO NOTHING that fell through), fallback.
+        const changes = Array.isArray(rows) ? rows.length : 0
+        return { changes, lastInsertRowid }
+      },
+      async get<T = any>(...args: any[]): Promise<T | undefined> {
+        if (!pgRead.trim()) return undefined
+        const rows = await (sql as any)(pgRead, args)
+        return Array.isArray(rows) ? (rows[0] as T) : undefined
+      },
+      async all<T = any>(...args: any[]): Promise<T[]> {
+        if (!pgRead.trim()) return []
+        const rows = await (sql as any)(pgRead, args)
+        return Array.isArray(rows) ? (rows as T[]) : []
+      },
+    }
+  }
+  return {
+    driver: 'postgres',
+    persistent: true,
+    prepare,
+    async exec(raw: string) {
+      for (const part of splitStatements(raw)) {
+        const pg = convertPlaceholders(adaptSqlForPg(part))
+        if (!pg.trim()) continue
+        await (sql as any)(pg, [])
+      }
+    },
+  }
+}
+
+function makeSqliteDb(): Db {
+  const dataDir = process.env.DATA_DIR
+    ? path.resolve(process.env.DATA_DIR)
+    : process.env.VERCEL === '1'
+      ? '/tmp/avantfy-data'
+      : path.resolve(process.cwd(), 'data')
+  fs.mkdirSync(dataDir, { recursive: true })
+  const rawDb = new DatabaseSync(path.join(dataDir, 'nexusfy.db'))
+  const prepare = (raw: string): SqlStmt => {
+    const stmt = rawDb.prepare(raw) as unknown as { run(...a:any[]): any; get(...a:any[]): any; all(...a:any[]): any[] }
+    return {
+      async run(...args: any[]) { return stmt.run(...args) as RunResult },
+      async get<T = any>(...args: any[]) { return stmt.get(...args) as T | undefined },
+      async all<T = any>(...args: any[]) { return stmt.all(...args) as T[] },
+    }
+  }
+  return {
+    driver: 'sqlite',
+    persistent: process.env.VERCEL !== '1',
+    prepare,
+    async exec(sqlText: string) { rawDb.exec(sqlText) },
+  }
+}
+
+export const db: Db = PG_URL ? makePostgresDb(PG_URL) : makeSqliteDb()
+
+export async function initDb() {
+  if (db.driver === 'sqlite') {
+    await db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;')
+  }
+
+  const serial = db.driver === 'postgres' ? 'SERIAL PRIMARY KEY' : 'INTEGER PRIMARY KEY AUTOINCREMENT'
+  // Use TEXT for timestamps in both drivers so existing substr()/ISO comparisons work identically.
+  const now = db.driver === 'postgres' ? "TEXT NOT NULL DEFAULT (to_char(NOW() AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'))" : "TEXT NOT NULL DEFAULT (datetime('now'))" 
+  const nowNullable = db.driver === 'postgres' ? "TEXT DEFAULT (to_char(NOW() AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'))" : "TEXT" 
+  const nocase = db.driver === 'postgres' ? '' : ' COLLATE NOCASE'
+
+  await db.exec(`
 CREATE TABLE IF NOT EXISTS users (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id ${serial},
   name TEXT NOT NULL,
-  email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  email TEXT NOT NULL UNIQUE${nocase},
   password_hash TEXT NOT NULL,
   role TEXT NOT NULL DEFAULT 'user' CHECK(role IN ('user','admin')),
   phone TEXT DEFAULT '',
   avatar_color TEXT DEFAULT 'oklch(80% .175 55)',
-  created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  created_at ${now},
+  updated_at ${now}
 );
 
 CREATE TABLE IF NOT EXISTS sessions (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id ${serial},
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   token_hash TEXT NOT NULL UNIQUE,
-  expires_at TEXT NOT NULL,
-  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  expires_at ${db.driver === 'postgres' ? 'TEXT NOT NULL' : 'TEXT NOT NULL'},
+  created_at ${now}
 );
 
 CREATE TABLE IF NOT EXISTS plans (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id ${serial},
   slug TEXT NOT NULL UNIQUE,
   name TEXT NOT NULL,
   stores_limit INTEGER NOT NULL,
@@ -58,17 +173,17 @@ CREATE TABLE IF NOT EXISTS plans (
 );
 
 CREATE TABLE IF NOT EXISTS subscriptions (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id ${serial},
   user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
   plan_slug TEXT NOT NULL REFERENCES plans(slug),
   status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','active','canceled','expired')),
   checkout_reference TEXT,
-  started_at TEXT,
-  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  started_at ${db.driver === 'postgres' ? 'TEXT' : 'TEXT'},
+  updated_at ${now}
 );
 
 CREATE TABLE IF NOT EXISTS products (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id ${serial},
   user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
   marketplace TEXT NOT NULL CHECK(marketplace IN ('ML','SHOPEE')),
   external_id TEXT NOT NULL DEFAULT '',
@@ -82,12 +197,12 @@ CREATE TABLE IF NOT EXISTS products (
   sales_count INTEGER NOT NULL DEFAULT 0,
   description TEXT NOT NULL DEFAULT '',
   validated INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  created_at ${now},
+  updated_at ${now}
 );
 
 CREATE TABLE IF NOT EXISTS stores (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id ${serial},
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   name TEXT NOT NULL,
   slug TEXT NOT NULL UNIQUE,
@@ -98,28 +213,28 @@ CREATE TABLE IF NOT EXISTS stores (
   status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft','live')),
   affiliate_tag_ml TEXT NOT NULL DEFAULT '',
   affiliate_tag_shopee TEXT NOT NULL DEFAULT '',
-  created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  created_at ${now},
+  updated_at ${now}
 );
 
 CREATE TABLE IF NOT EXISTS store_products (
   store_id INTEGER NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
   product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
-  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  created_at ${now},
   PRIMARY KEY (store_id, product_id)
 );
 
 CREATE TABLE IF NOT EXISTS click_events (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id ${serial},
   user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
   store_id INTEGER NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
   product_id INTEGER REFERENCES products(id) ON DELETE SET NULL,
   marketplace TEXT NOT NULL,
-  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  created_at ${now}
 );
 
 CREATE TABLE IF NOT EXISTS suppliers (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id ${serial},
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   name TEXT NOT NULL,
   contact_name TEXT NOT NULL DEFAULT '',
@@ -129,12 +244,12 @@ CREATE TABLE IF NOT EXISTS suppliers (
   commission_pct REAL NOT NULL DEFAULT 0,
   status TEXT NOT NULL DEFAULT 'ativo' CHECK(status IN ('ativo','pausado','bloqueado')),
   notes TEXT NOT NULL DEFAULT '',
-  created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  created_at ${now},
+  updated_at ${now}
 );
 
 CREATE TABLE IF NOT EXISTS orders (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id ${serial},
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   store_id INTEGER REFERENCES stores(id) ON DELETE SET NULL,
   customer_name TEXT NOT NULL,
@@ -143,12 +258,12 @@ CREATE TABLE IF NOT EXISTS orders (
   status TEXT NOT NULL DEFAULT 'novo' CHECK(status IN ('novo','confirmado','enviado','concluido','cancelado')),
   total_cents INTEGER NOT NULL DEFAULT 0,
   notes TEXT NOT NULL DEFAULT '',
-  created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  created_at ${now},
+  updated_at ${now}
 );
 
 CREATE TABLE IF NOT EXISTS order_items (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id ${serial},
   order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
   product_id INTEGER REFERENCES products(id) ON DELETE SET NULL,
   title TEXT NOT NULL,
@@ -157,7 +272,7 @@ CREATE TABLE IF NOT EXISTS order_items (
 );
 
 CREATE TABLE IF NOT EXISTS sales (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id ${serial},
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   order_id INTEGER REFERENCES orders(id) ON DELETE SET NULL,
   store_id INTEGER REFERENCES stores(id) ON DELETE SET NULL,
@@ -165,95 +280,93 @@ CREATE TABLE IF NOT EXISTS sales (
   marketplace TEXT NOT NULL DEFAULT 'ML',
   amount_cents INTEGER NOT NULL DEFAULT 0,
   commission_cents INTEGER NOT NULL DEFAULT 0,
-  sold_at TEXT NOT NULL DEFAULT (datetime('now'))
+  sold_at ${now}
 );
 
 CREATE TABLE IF NOT EXISTS integrations (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id ${serial},
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   provider TEXT NOT NULL CHECK(provider IN ('mercado_livre','shopee')),
   status TEXT NOT NULL DEFAULT 'disconnected' CHECK(status IN ('disconnected','pending','connected','error')),
   affiliate_tag TEXT NOT NULL DEFAULT '',
   access_token_enc TEXT NOT NULL DEFAULT '',
   refresh_token_enc TEXT NOT NULL DEFAULT '',
-  expires_at TEXT,
+  expires_at ${db.driver === 'postgres' ? 'TEXT' : 'TEXT'},
   state TEXT,
   last_error TEXT NOT NULL DEFAULT '',
-  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at ${now},
   UNIQUE (user_id, provider)
 );
 
 CREATE TABLE IF NOT EXISTS notifications (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id ${serial},
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   title TEXT NOT NULL,
   body TEXT NOT NULL DEFAULT '',
   type TEXT NOT NULL DEFAULT 'info' CHECK(type IN ('info','success','warning')),
   read INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  created_at ${now}
 );
 
 CREATE TABLE IF NOT EXISTS messages (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id ${serial},
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   title TEXT NOT NULL,
   channel TEXT NOT NULL DEFAULT 'WhatsApp',
   content TEXT NOT NULL,
-  created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  created_at ${now},
+  updated_at ${now}
 );
 
 CREATE TABLE IF NOT EXISTS ai_generations (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id ${serial},
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   store_id INTEGER REFERENCES stores(id) ON DELETE CASCADE,
   kind TEXT NOT NULL CHECK(kind IN ('logo','banner')),
   prompt TEXT NOT NULL DEFAULT '',
   svg TEXT NOT NULL,
-  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  created_at ${now}
 );
 
 CREATE TABLE IF NOT EXISTS audit_logs (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id ${serial},
   user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
   action TEXT NOT NULL,
   entity TEXT NOT NULL,
   entity_id TEXT NOT NULL DEFAULT '',
-  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  created_at ${now}
 );
 `)
 
-// Planos oficiais (valores e limites observados no site de referência)
-const planRows = [
-  ['mensal', 'Mensal', 3, 19700, 'https://checkout.wiven.com.br/checkout/cmx8fnxo2011j01os3uz45gpx?code=x06co8n&offer=3FYW0YC'],
-  ['vitalicio', 'Vitalício', 10, 29700, 'https://checkout.wiven.com.br/checkout/cmx8fnxo2011j01os3uz45gpx?code=x06co8n&offer=FA3PZH9'],
-]
-for (const row of planRows) {
-  db.prepare('INSERT OR IGNORE INTO plans (slug, name, stores_limit, price_cents, checkout_url) VALUES (?, ?, ?, ?, ?)').run(...row)
+  const planRows = [
+    ['mensal', 'Mensal', 3, 19700, 'https://checkout.wiven.com.br/checkout/cmx8fnxo2011j01os3uz45gpx?code=x06co8n&offer=3FYW0YC'],
+    ['vitalicio', 'Vitalício', 10, 29700, 'https://checkout.wiven.com.br/checkout/cmx8fnxo2011j01os3uz45gpx?code=x06co8n&offer=FA3PZH9'],
+  ]
+  for (const row of planRows) {
+    await db.prepare('INSERT OR IGNORE INTO plans (slug, name, stores_limit, price_cents, checkout_url) VALUES (?, ?, ?, ?, ?)').run(...row)
+  }
+
+  await db.exec(`DELETE FROM products WHERE external_id <> '' AND id NOT IN (SELECT MIN(id) FROM products WHERE external_id <> '' GROUP BY external_id)`)
+  await db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_products_external ON products(external_id) WHERE external_id <> ''`)
+
+  const insertSeed = db.prepare(`
+    INSERT OR IGNORE INTO products
+      (user_id, marketplace, external_id, title, category, price_cents, commission_pct, image_url, url, rating, sales_count, description, validated)
+    VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+  `)
+  for (const p of SEED_PRODUCTS) {
+    await insertSeed.run(p.marketplace, p.external_id, p.title, p.category, p.price_cents, p.commission_pct, p.image_url, p.url, p.rating, p.sales_count, p.description)
+  }
 }
 
-// Remove duplicatas de seeds anteriores e garante unicidade de identificadores externos
-db.exec(`DELETE FROM products WHERE external_id <> '' AND id NOT IN (SELECT MIN(id) FROM products WHERE external_id <> '' GROUP BY external_id)`)
-db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_products_external ON products(external_id) WHERE external_id <> ''`)
-
-// Catálogo inicial: exatamente os 3 produtos exibidos no preview público da referência.
-const insertSeed = db.prepare(`
-  INSERT OR IGNORE INTO products
-    (user_id, marketplace, external_id, title, category, price_cents, commission_pct, image_url, url, rating, sales_count, description, validated)
-  VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
-`)
-for (const p of SEED_PRODUCTS) {
-  insertSeed.run(p.marketplace, p.external_id, p.title, p.category, p.price_cents, p.commission_pct, p.image_url, p.url, p.rating, p.sales_count, p.description)
+export async function audit(userId: number | null, action: string, entity: string, entityId: string | number = '') {
+  await db.prepare('INSERT INTO audit_logs (user_id, action, entity, entity_id) VALUES (?, ?, ?, ?)').run(userId, action, entity, String(entityId))
 }
 
-export function audit(userId: number | null, action: string, entity: string, entityId: string | number = '') {
-  db.prepare('INSERT INTO audit_logs (user_id, action, entity, entity_id) VALUES (?, ?, ?, ?)').run(userId, action, entity, String(entityId))
+export async function notify(userId: number, title: string, body: string, type: 'info' | 'success' | 'warning' = 'info') {
+  await db.prepare('INSERT INTO notifications (user_id, title, body, type) VALUES (?, ?, ?, ?)').run(userId, title, body, type)
 }
 
-export function notify(userId: number, title: string, body: string, type: 'info' | 'success' | 'warning' = 'info') {
-  db.prepare('INSERT INTO notifications (user_id, title, body, type) VALUES (?, ?, ?, ?)').run(userId, title, body, type)
-}
-
-export function nowIso() {
+export async function nowIso() {
   return new Date().toISOString()
 }
